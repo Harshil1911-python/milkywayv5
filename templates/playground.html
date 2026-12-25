@@ -1,0 +1,432 @@
+{% extends "base.html" %}
+{% set active = 'playground' %}
+{% block title %}Milkyway | Playground{% endblock %}
+{% block content %}
+<div class="pg">
+  <header class="pg-bar">
+    <button type="button" class="pg-icon-btn" id="pgMenuBtn" title="API & model" aria-label="Settings">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    </button>
+    <div class="pg-title">
+      <strong>Playground</strong>
+      <span id="pgModelLabel">{{ llm_model or 'Set API in Settings' }}</span>
+    </div>
+    <button type="button" class="pg-text-btn" id="pgNewChat">New chat</button>
+  </header>
+
+  <div class="pg-thread" id="pgMessages">
+    <div class="pg-welcome" id="pgEmpty">
+      <div class="pg-logo-wrap" aria-hidden="true">
+        <img src="{{ url_for('static', filename='logo-icon.png') }}" alt="" class="pg-logo" width="72" height="72">
+        <div class="pg-logo-ring"></div>
+      </div>
+      <h2>Milkyway Playground</h2>
+      <p>Ask anything grounded in your memories. Hybrid search finds the right chunks even when wording differs — use a <code>milk_</code> or <code>ns_</code> id to focus.</p>
+      <div class="pg-suggestions">
+        <button type="button" class="pg-sug" data-q="Summarize my most important memories">Summarize memories</button>
+        <button type="button" class="pg-sug" data-q="What namespaces do I have and what is in each?">Namespaces overview</button>
+        <button type="button" class="pg-sug" data-q="Find facts about company formation and residency">Semantic search sample</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="pg-input-dock">
+    <div class="pg-input-box">
+      <textarea id="pgInput" rows="1" placeholder="Message Milkyway… (optional: milk_… or ns_…)"></textarea>
+      <button type="button" class="pg-send" id="pgSend" aria-label="Send" disabled>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+      </button>
+    </div>
+    <p class="pg-fine">Local vector retrieval · answers can be wrong — verify important actions</p>
+  </div>
+</div>
+
+<aside class="pg-drawer" id="pgDrawer" hidden>
+  <div class="pg-drawer-head">
+    <strong>API & model</strong>
+    <button type="button" class="pg-icon-btn" id="pgDrawerClose" aria-label="Close">×</button>
+  </div>
+  <div class="pg-drawer-body">
+    <p class="pg-drawer-note">Inference API is for answering. Memory retrieval uses local Chroma + MiniLM (no cloud embeddings).</p>
+    <label class="pg-field">Base URL
+      <input type="text" id="pgBaseUrl" value="{{ llm_base_url or 'https://api.groq.com/openai/v1' }}">
+    </label>
+    <label class="pg-field">Model
+      <select id="pgModelPreset">
+        <option value="openai/gpt-oss-20b" {% if llm_model == 'openai/gpt-oss-20b' %}selected{% endif %}>GPT-OSS 20B</option>
+        <option value="openai/gpt-oss-120b" {% if llm_model == 'openai/gpt-oss-120b' %}selected{% endif %}>GPT-OSS 120B</option>
+        <option value="custom" {% if llm_model not in ['openai/gpt-oss-20b','openai/gpt-oss-120b'] %}selected{% endif %}>Custom…</option>
+      </select>
+      <input type="text" id="pgModel" value="{{ llm_model or 'openai/gpt-oss-20b' }}" style="margin-top:8px;">
+    </label>
+    <label class="pg-field">API key
+      <input type="password" id="pgApiKey" placeholder="{% if has_llm_key %}•••• saved in Settings{% else %}Paste API key{% endif %}" autocomplete="off">
+    </label>
+    <label class="pg-check"><input type="checkbox" id="pgUseMemory" checked> Use memories + hybrid search</label>
+    <button type="button" class="btn-primary" id="pgSaveApi" style="width:100%;">Save & use</button>
+    <a href="{{ url_for('settings') }}" class="pg-link">Open Settings →</a>
+    <div class="pg-stat"><span>Memories</span><strong>{{ total_memories }}</strong></div>
+  </div>
+</aside>
+<div class="pg-backdrop" id="pgBackdrop" hidden></div>
+
+<style>
+  .pg {
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - 28px);
+    min-height: 560px;
+    max-width: 760px;
+    margin: 0 auto;
+    background: var(--bg);
+  }
+  .pg-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 2px 12px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .pg-icon-btn {
+    width: 36px; height: 36px; border: 1px solid var(--border);
+    background: var(--bg-elevated); color: var(--text);
+    display: grid; place-items: center; cursor: pointer; font-size: 18px;
+  }
+  .pg-icon-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .pg-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .pg-title strong { font-size: 0.95rem; font-weight: 650; letter-spacing: -0.01em; }
+  .pg-title span { font-size: 0.72rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pg-text-btn {
+    height: 34px; padding: 0 12px; border: 1px solid var(--border);
+    background: var(--bg-elevated); color: var(--text); font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer;
+  }
+  .pg-text-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+  .pg-thread {
+    flex: 1;
+    overflow: auto;
+    padding: 20px 6px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .pg-welcome {
+    margin: auto 0;
+    text-align: center;
+    padding: 32px 16px 40px;
+    max-width: 520px;
+    align-self: center;
+  }
+  .pg-logo-wrap {
+    position: relative;
+    width: 88px; height: 88px;
+    margin: 0 auto 22px;
+    display: grid; place-items: center;
+  }
+  .pg-logo {
+    width: 64px; height: 64px;
+    object-fit: contain;
+    position: relative;
+    z-index: 1;
+    filter: drop-shadow(0 8px 24px color-mix(in srgb, var(--accent) 35%, transparent));
+  }
+  .pg-logo-ring {
+    position: absolute; inset: 0;
+    border-radius: 50%;
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+    background: radial-gradient(circle at 50% 40%,
+      color-mix(in srgb, var(--accent) 14%, transparent),
+      transparent 70%);
+    animation: pgPulse 3.2s ease-in-out infinite;
+  }
+  @keyframes pgPulse {
+    0%, 100% { transform: scale(1); opacity: 0.85; }
+    50% { transform: scale(1.06); opacity: 1; }
+  }
+  .pg-welcome h2 {
+    margin: 0 0 10px;
+    font-size: 1.45rem;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    color: var(--text);
+  }
+  .pg-welcome p {
+    margin: 0 auto 22px;
+    color: var(--text-muted);
+    font-size: 0.9rem;
+    line-height: 1.55;
+  }
+  .pg-welcome code {
+    font-size: 0.82em;
+    padding: 1px 5px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+  }
+  .pg-suggestions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  .pg-sug {
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    padding: 9px 13px;
+    font: inherit;
+    font-size: 0.8rem;
+    cursor: pointer;
+    transition: border-color 0.15s, color 0.15s;
+  }
+  .pg-sug:hover { border-color: var(--accent); color: var(--accent); }
+
+  .pg-msg {
+    display: flex;
+    gap: 12px;
+    max-width: 100%;
+    animation: pgIn 0.18s ease;
+  }
+  @keyframes pgIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .pg-msg.user { justify-content: flex-end; }
+  .pg-avatar {
+    flex: 0 0 30px; width: 30px; height: 30px; margin-top: 2px;
+    display: grid; place-items: center;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    overflow: hidden;
+  }
+  .pg-avatar img { width: 18px; height: 18px; object-fit: contain; }
+  .pg-msg.user .pg-avatar {
+    background: color-mix(in srgb, var(--accent) 85%, #000);
+    border-color: transparent;
+    color: #fff;
+    font-size: 0.65rem;
+    font-weight: 700;
+  }
+  .pg-bubble {
+    max-width: min(560px, 86%);
+    padding: 12px 14px;
+    line-height: 1.55;
+    font-size: 0.94rem;
+    white-space: pre-wrap;
+    word-break: break-word;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--text);
+  }
+  .pg-msg.user .pg-bubble {
+    background: color-mix(in srgb, var(--accent) 88%, #111);
+    border-color: transparent;
+    color: #fff;
+  }
+  .pg-msg.assistant.loading .pg-bubble { color: var(--text-muted); font-style: italic; }
+  .pg-msg.error .pg-bubble {
+    border-color: #fecaca; background: #fef2f2; color: #b91c1c;
+  }
+  [data-theme="dark"] .pg-msg.error .pg-bubble {
+    background: #3f1d1d; border-color: #7f1d1d; color: #fecaca;
+  }
+
+  .pg-input-dock {
+    flex-shrink: 0;
+    padding: 10px 2px 8px;
+    border-top: 1px solid var(--border);
+  }
+  .pg-input-box {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    padding: 10px 12px;
+    box-shadow: 0 8px 28px color-mix(in srgb, var(--text) 4%, transparent);
+  }
+  .pg-input-box:focus-within {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  }
+  .pg-input-box textarea {
+    flex: 1; border: 0; outline: 0; resize: none; background: transparent;
+    color: var(--text); font: inherit; font-size: 0.95rem;
+    min-height: 24px; max-height: 140px; line-height: 1.45;
+  }
+  .pg-send {
+    width: 38px; height: 38px; border: 0; flex-shrink: 0;
+    background: var(--accent); color: #fff;
+    display: grid; place-items: center; cursor: pointer;
+  }
+  .pg-send:hover:not(:disabled) { filter: brightness(1.08); }
+  .pg-send:disabled { opacity: 0.35; cursor: not-allowed; }
+  .pg-fine { text-align: center; margin: 8px 0 0; font-size: 0.7rem; color: var(--text-muted); }
+
+  .pg-drawer {
+    position: fixed; top: 0; left: 0; width: min(340px, 92vw); height: 100vh;
+    background: var(--bg-elevated); border-right: 1px solid var(--border);
+    z-index: 90; display: flex; flex-direction: column;
+    box-shadow: 12px 0 40px rgba(0,0,0,0.18);
+  }
+  .pg-drawer[hidden], .pg-backdrop[hidden] { display: none !important; }
+  .pg-backdrop { position: fixed; inset: 0; background: rgba(15,23,42,0.4); z-index: 85; }
+  .pg-drawer-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 16px; border-bottom: 1px solid var(--border);
+  }
+  .pg-drawer-body { padding: 16px; overflow: auto; }
+  .pg-drawer-note { margin: 0 0 14px; font-size: 0.82rem; color: var(--text-muted); line-height: 1.4; }
+  .pg-field { display: block; margin-bottom: 12px; font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); }
+  .pg-field input, .pg-field select {
+    display: block; width: 100%; margin-top: 6px; height: 40px; padding: 0 10px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; font-weight: 500;
+  }
+  .pg-check { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; margin: 4px 0 14px; font-weight: 500; }
+  .pg-link { display: inline-block; margin-top: 12px; font-size: 0.85rem; color: var(--accent); text-decoration: none; }
+  .pg-stat {
+    margin-top: 18px; padding: 12px; border: 1px solid var(--border);
+    display: flex; justify-content: space-between; font-size: 0.85rem;
+  }
+</style>
+<script>
+(function () {
+  var messages = document.getElementById('pgMessages');
+  var empty = document.getElementById('pgEmpty');
+  var input = document.getElementById('pgInput');
+  var send = document.getElementById('pgSend');
+  var modelLabel = document.getElementById('pgModelLabel');
+  var drawer = document.getElementById('pgDrawer');
+  var backdrop = document.getElementById('pgBackdrop');
+  var history = [];
+  var logoUrl = {{ url_for('static', filename='logo-icon.png')|tojson }};
+
+  function openDrawer(on) {
+    drawer.hidden = !on;
+    backdrop.hidden = !on;
+  }
+  document.getElementById('pgMenuBtn').addEventListener('click', function () { openDrawer(true); });
+  document.getElementById('pgDrawerClose').addEventListener('click', function () { openDrawer(false); });
+  backdrop.addEventListener('click', function () { openDrawer(false); });
+
+  var preset = document.getElementById('pgModelPreset');
+  var modelInput = document.getElementById('pgModel');
+  if (preset && modelInput) {
+    preset.addEventListener('change', function () {
+      if (preset.value !== 'custom') modelInput.value = preset.value;
+    });
+  }
+
+  function syncSend() {
+    send.disabled = !(input.value || '').trim();
+  }
+  input.addEventListener('input', function () {
+    input.style.height = 'auto';
+    input.style.height = Math.min(140, input.scrollHeight) + 'px';
+    syncSend();
+  });
+  syncSend();
+
+  function appendMsg(role, text, extraClass) {
+    if (empty) empty.style.display = 'none';
+    var row = document.createElement('div');
+    row.className = 'pg-msg ' + role + (extraClass ? ' ' + extraClass : '');
+    var av = document.createElement('div');
+    av.className = 'pg-avatar';
+    if (role === 'user') {
+      av.textContent = 'You';
+    } else {
+      var img = document.createElement('img');
+      img.src = logoUrl;
+      img.alt = '';
+      av.appendChild(img);
+    }
+    var bubble = document.createElement('div');
+    bubble.className = 'pg-bubble';
+    bubble.textContent = text || '';
+    if (role === 'user') {
+      row.appendChild(bubble);
+      row.appendChild(av);
+    } else {
+      row.appendChild(av);
+      row.appendChild(bubble);
+    }
+    messages.appendChild(row);
+    messages.scrollTop = messages.scrollHeight;
+    return { row: row, bubble: bubble };
+  }
+
+  async function doSend(presetText) {
+    var text = (presetText || input.value || '').trim();
+    if (!text) return;
+    input.value = '';
+    input.style.height = 'auto';
+    syncSend();
+    appendMsg('user', text);
+    history.push({ role: 'user', content: text });
+    var loading = appendMsg('assistant', 'Searching memories…', 'loading');
+    send.disabled = true;
+    try {
+      var body = {
+        message: text,
+        use_memory: document.getElementById('pgUseMemory').checked,
+        model: (document.getElementById('pgModel').value || '').trim() || undefined,
+        base_url: (document.getElementById('pgBaseUrl').value || '').trim() || undefined
+      };
+      var key = (document.getElementById('pgApiKey').value || '').trim();
+      if (key) body.api_key = key;
+      var r = await fetch('/api/playground/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'MilkywaySPA' },
+        credentials: 'same-origin',
+        body: JSON.stringify(body)
+      });
+      var data = await r.json();
+      loading.row.classList.remove('loading');
+      if (!data.ok) {
+        loading.row.classList.add('error');
+        loading.bubble.textContent = data.error || 'Request failed';
+      } else {
+        loading.bubble.textContent = data.reply || '(empty reply)';
+        history.push({ role: 'assistant', content: data.reply || '' });
+        if (data.model) modelLabel.textContent = data.model;
+      }
+    } catch (e) {
+      loading.row.classList.remove('loading');
+      loading.row.classList.add('error');
+      loading.bubble.textContent = 'Error: ' + (e.message || e);
+    } finally {
+      syncSend();
+      input.focus();
+    }
+  }
+
+  send.addEventListener('click', function () { doSend(); });
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      doSend();
+    }
+  });
+  document.querySelectorAll('.pg-sug').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      doSend(btn.getAttribute('data-q') || btn.textContent);
+    });
+  });
+  document.getElementById('pgNewChat').addEventListener('click', function () {
+    history = [];
+    messages.innerHTML = '';
+    if (empty) {
+      empty.style.display = '';
+      messages.appendChild(empty);
+    }
+  });
+  document.getElementById('pgSaveApi').addEventListener('click', async function () {
+    var fd = new FormData();
+    fd.append('llm_base_url', document.getElementById('pgBaseUrl').value.trim());
+    fd.append('llm_model', document.getElementById('pgModel').value.trim());
+    var key = document.getElementById('pgApiKey').value.trim();
+    if (key) fd.append('llm_api_key', key);
+    try {
+      await fetch('/settings', { method: 'POST', body: fd, credentials: 'same-origin' });
+      modelLabel.textContent = document.getElementById('pgModel').value.trim() || modelLabel.textContent;
+      openDrawer(false);
+    } catch (e) {
+      alert('Could not save: ' + e);
+    }
+  });
+})();
+</script>
+{% endblock %}
